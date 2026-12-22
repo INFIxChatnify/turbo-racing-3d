@@ -957,6 +957,14 @@ const AI_POOL = [
   { shape: 3, color: 0x0ca678, accent: 0xc5f6fa, driver: 'dino', ico: '🐢', th: 'เทอร์โบมิ้นท์ Mint Turbo' },
   { shape: 0, color: 0xf06595, accent: 0xffffff, driver: 'astro', ico: '🌸', th: 'ชมพูสายลม Pink Breeze' },
 ];
+const AI_PERSONAS = [
+  { tier: 'pro', pace: 28.2, lane: -2.6, eager: 1.0, corner: 1.0, look: 28, nitroSkill: 1.0 },
+  { tier: 'pro', pace: 27.4, lane: 2.6, eager: 0.9, corner: 0.97, look: 26, nitroSkill: 0.9 },
+  { tier: 'mid', pace: 25.0, lane: -4.4, eager: 0.7, corner: 0.92, look: 22, nitroSkill: 0.7 },
+  { tier: 'mid', pace: 24.2, lane: 4.4, eager: 0.6, corner: 0.9, look: 20, nitroSkill: 0.6 },
+  { tier: 'rookie', pace: 21.6, lane: 0.8, eager: 0.4, corner: 0.84, look: 17, nitroSkill: 0.35 },
+];
+const AI_LANE_MAX = 6.1;
 const N_AI = 5, N_RACERS = 6;
 let aiCars = [];
 function buildAI() {
@@ -973,7 +981,7 @@ function buildAI() {
     const def = Object.assign({}, CARS[d.shape], { color: d.color, accent: d.accent });
     const car = makeCar(def, d.driver);
     scene.add(car.group);
-    aiCars.push({ car, def: d, carIdx: d.shape, u: 0, lat: 0, targetLat: 0, speed: 0, base: 22.5, lap: 0, finished: false, finishTime: 0, finishOrder: 0, wobble: Math.random() * 6, skill: 0.96 + k * 0.02 });
+    aiCars.push({ car, def: d, carIdx: d.shape, u: 0, lat: 0, targetLat: 0, speed: 0, base: 22.5, lap: 0, finished: false, finishTime: 0, finishOrder: 0, wobble: 0, skill: 1, persona: AI_PERSONAS[k], latVel: 0, passSide: 0, passLane: 0, passT: 0, laneT: 0, laneGoal: null, fuel: 100, nitroT: 0, nitroCool: 1.5 + k * 0.7, boostT: 0, padCool: 0, pit: null });
   });
 }
 buildAI();
@@ -1007,7 +1015,7 @@ function resetRace() {
   G.fuel = 100; G.nitro = 30; G.coins = 0; G.fuelWarned = false; G.raceTime = 0;
   const aiSlots = [slots[0], slots[1], slots[3], slots[4], slots[5]];
   aiCars.forEach((a, k) => {
-    a.u = aiSlots[k][1]; a.lat = aiSlots[k][0]; a.targetLat = aiSlots[k][0]; a.speed = 0; a.finished = false; a.finishTime = 0; a.finishOrder = 0;
+    a.u = aiSlots[k][1]; a.lat = aiSlots[k][0]; a.targetLat = aiSlots[k][0]; a.speed = 0; a.finished = false; a.finishTime = 0; a.finishOrder = 0; a.latVel = 0; a.passSide = 0; a.passT = 0; a.fuel = 100; a.nitroT = 0; a.boostT = 0; a.pit = null; a.padCool = 0;
     placeAI(a);
   });
   for (const c of T.coins) { c.taken = false; c.mesh.visible = true; }
@@ -1023,7 +1031,10 @@ function progressOf(lap, s) { // s measured; cars start behind line (s near len)
 function placeAI(a) {
   const f = frameAt(a.u);
   a.car.group.position.set(f.p.x + f.n.x * a.lat, 0, f.p.z + f.n.z * a.lat);
-  a.car.group.rotation.y = Math.atan2(f.t.x, f.t.z);
+  const base = Math.atan2(f.t.x, f.t.z);
+  const lv = a.latVel || 0;
+  a.car.group.rotation.y = base + clamp(Math.atan2(lv, Math.max(a.speed, 6)), -0.4, 0.4);
+  a.car.group.rotation.z = lerp(a.car.group.rotation.z, -lv * 0.012, 0.2);
 }
 
 function startRace(trackIdx) {
@@ -1279,32 +1290,211 @@ function speedLimits(dt) {
   } else player.overT = Math.max(0, player.overT - dt * 2);
 }
 
-// ---------------- AI ----------------
+// ---------------- AI (smart human-like drivers) ----------------
+// tier pace: pro ~ player's full speed, mid competitive, rookie relaxed
+function headingAt(s) { const f = frameAt(s); return Math.atan2(f.t.x, f.t.z); }
+// signed turn over the upcoming stretch: > 0 = turning right (inside is +lat)
+function turnAhead(u) { return angDiff(headingAt(u + 32), headingAt(u + 12)); }
+function aiS(a) { return ((a.u % T.len) + T.len) % T.len; }
 function updateAI(dt) {
   const L = T.len;
-  const pp = player.progress;
-  for (const a of aiCars) {
-    if (G.state === 'race') {
-      const gap = pp - a.u; // positive => player ahead
-      let target = a.base * a.skill;
-      target += clamp(gap * 0.035, -3.5, 4.0);
-      if (G.fuel <= 0) target *= 0.9;
-      // slow a bit in tight curves: compute curvature via tangent change
-      a.speed = lerp(a.speed, target, 1 - Math.exp(-dt * 1.5));
-      a.u += a.speed * dt;
-      a.wobble += dt;
-      a.targetLat = Math.sin(a.wobble * 0.4) * 3.5;
-      // avoid player
-      const ds = a.u - pp;
-      if (Math.abs(ds) < 5 && Math.abs(a.lat - player.lat) < 2.4) a.targetLat = player.lat > 0 ? player.lat - 3 : player.lat + 3;
-      a.targetLat = clamp(a.targetLat, -6, 6);
-      a.lat = lerp(a.lat, a.targetLat, 1 - Math.exp(-dt * 2));
+  const racing = G.state === 'race';
+  // snapshot of every racer (player included)
+  const all = aiCars.map((a) => ({ a, u: a.u, lat: a.lat, sp: a.speed, ai: true }));
+  all.push({ a: null, u: player.progress, lat: player.lat, sp: Math.max(0, player.speed), ai: false });
+  for (let k = 0; k < aiCars.length; k++) {
+    const a = aiCars[k];
+    const P = a.persona;
+    if (racing) {
+      const s = aiS(a);
+      // ---- curvature ahead
+      const turn = turnAhead(a.u);
+      const turnFar = angDiff(headingAt(a.u + 52), headingAt(a.u + 32));
+      const tight = Math.abs(turn);
+      // ---- base target speed by personality
+      let target = P.pace;
+      // cornering: ease into tight corners, accelerate out
+      target *= 1 - clamp((tight - 0.22) * 0.55, 0, 0.22) * (1.25 - P.corner * 0.25);
+      // racing line: shift toward the inside apex
+      let desired = P.lane * (1 - clamp(tight * 1.2, 0, 0.75));
+      desired += clamp(turn * 9.0, -1, 1) * 4.2 * P.corner;
+      // ---- speed limit zones
+      const z = zoneAt(s);
+      const zNext = zoneAt(s + 18);
+      const free = z.limit === 'free';
+      let zoneCap = 99;
+      if (!free) {
+        const lim = z.limit / KMH;
+        zoneCap = lim - (P.tier === 'rookie' ? 0.5 : 0);
+        if (target > zoneCap) target = zoneCap;
+      }
+      if (zNext.limit !== 'free' && zNext !== z && free) {
+        const limN = zNext.limit / KMH;
+        if (target > limN + 2) target = limN + 2;
+      }
+      if (zNext.limit !== 'free' && zNext !== z) {
+        const limN = zNext.limit / KMH;
+        if (a.speed > limN + 1.5 && target > limN) target = limN;
+      }
+      // ---- nitro in free zones and on straights
+      a.nitroCool -= dt;
+      if (a.nitroT > 0) a.nitroT -= dt;
+      const straight = tight < 0.12 && Math.abs(turnFar) < 0.16;
+      if (a.nitroT <= 0 && a.nitroCool <= 0 && a.fuel > 8 && !a.pit && (free || (straight && z.limit >= 120)) && Math.random() < dt * (free ? 2.2 : 0.8) * P.nitroSkill) {
+        a.nitroT = 1.5 + P.nitroSkill * 0.6; a.nitroCool = 3.5 + (1 - P.nitroSkill) * 4 + Math.random() * 2;
+      }
+      if (a.boostT > 0) a.boostT -= dt;
+      if (!free) { a.nitroT = Math.min(a.nitroT, 0); }
+      if (a.nitroT > 0 && free) target = Math.max(target, 36.5);
+      if (a.boostT > 0 && free) target = Math.max(target, 34);
+      // ---- boost pads: steer onto a nearby pad when the lane is clear
+      let padLat = null;
+      if (!a.pit) for (const p of T.pads) {
+        let ds = p.s - s; if (ds < -L / 2) ds += L;
+        if (ds > 4 && ds < 30) { padLat = p.lat; break; }
+      }
+      // ---- fuel & gas stations
+      a.fuel -= dt * (100 / (FUEL_SECONDS * (P.tier === 'rookie' ? 1.25 : 1.1))) * (a.nitroT > 0 ? 1.5 : 1);
+      if (!a.pit && a.fuel < 30) {
+        // pick the next station ahead (or the one we are entering)
+        let best = null, bestD = 1e9;
+        for (const st of T.stations) { let d = st.s + st.len - s; if (d < 0) d += L; if (d < bestD) { bestD = d; best = st; } }
+        if (best && bestD < 150) { a.pit = best; }
+      }
+      if (a.pit) {
+        const st = a.pit;
+        let rel = s - st.s; if (rel > L / 2) rel -= L; if (rel < -L / 2) rel += L;
+        const pitLat = st.side * (ROAD_HW + 3.0);
+        if (rel > -28 && rel < st.len - 4) desired = pitLat;
+        else if (rel >= st.len - 4) { a.pit = null; }
+        if (rel >= -2 && rel <= st.len && Math.abs(a.lat - pitLat) < 5) {
+          a.fuel = Math.min(100, a.fuel + 75 * dt);
+          target = Math.min(target, 17);
+          if (a.fuel >= 99.5 && rel > st.len * 0.45) a.pit = null;
+        } else if (rel > -28) target = Math.min(target, 21);
+        if (a.fuel <= 0) target = Math.min(target, 12);
+      }
+      if (a.fuel <= 0 && !a.pit) target = Math.min(target, 9);
+      // ---- look ahead for slower cars (AI or player)
+      let blocker = null, blockDs = 1e9;
+      for (const o of all) {
+        if (o.a === a) continue;
+        const ds = o.u - a.u;
+        if (ds > 0.5 && ds < P.look && Math.abs(o.lat - desired) < 3.8 && o.sp < a.speed + 1.0) {
+          if (ds < blockDs) { blockDs = ds; blocker = o; }
+        }
+      }
+      a.passT -= dt;
+      if (blocker) {
+        if (a.passSide === 0 || a.passT <= 0) {
+          // evaluate both sides: room within road bounds + occupancy by other cars
+          const score = (side) => {
+            const lane = clamp(blocker.lat + side * 3.9, -AI_LANE_MAX, AI_LANE_MAX);
+            let sc = Math.abs(lane - a.lat) * 0.35; // prefer small move
+            if (Math.abs(blocker.lat + side * 3.9) > AI_LANE_MAX + 0.6) sc += 6; // not enough road
+            for (const o of all) {
+              if (o.a === a) continue;
+              const ds = o.u - a.u;
+              if (ds > -7 && ds < P.look + 4 && Math.abs(o.lat - lane) < 2.5) sc += 4 + (ds > 0 ? 2 : 0);
+            }
+            if (a.pit) sc += Math.abs(lane - desired) * 0.5;
+            sc -= side * Math.sign(P.lane || 1) * 0.2 * P.eager;
+            return { lane, sc };
+          };
+          const L1 = score(-1), R1 = score(1);
+          const pick = L1.sc <= R1.sc ? -1 : 1;
+          a.passSide = pick; a.passLane = (pick < 0 ? L1 : R1).lane; a.passT = 1.3 + (1 - P.eager) * 0.6;
+        } else {
+          a.passLane = clamp(blocker.lat + a.passSide * 3.9, -AI_LANE_MAX, AI_LANE_MAX);
+        }
+        desired = a.passLane;
+        // if boxed in on both sides and very close, ease off instead of tailgating (never stop)
+        const clearGap = Math.abs(a.passLane - blocker.lat);
+        if (blockDs < 9 && clearGap < 2.6) target = Math.min(target, Math.max(blocker.sp - 0.5, 10));
+        else if (blockDs < 12) target = Math.min(target, Math.max(blocker.sp + 1.5, 12));
+      } else if (a.passT <= 0) {
+        a.passSide = 0;
+        if (padLat != null && !a.pit) {
+          let busy = false;
+          for (const o of all) { if (o.a === a) continue; const ds = o.u - a.u; if (ds > -4 && ds < 14 && Math.abs(o.lat - padLat) < 2.4) busy = true; }
+          if (!busy) desired = lerp(desired, padLat, 0.8);
+        }
+      } else if (a.passSide !== 0) {
+        desired = a.passLane; // hold the passing lane briefly so the move completes smoothly
+      }
+      // ---- side-by-side lateral separation (gentle repulsion, never affects forward speed)
+      let rep = 0;
+      for (const o of all) {
+        if (o.a === a) continue;
+        const ds = o.u - a.u, dl = a.lat - o.lat;
+        if (Math.abs(ds) < 6.5 && Math.abs(dl) < 3.4) {
+          const dir = Math.abs(dl) < 0.15 ? (a.lat >= 0 ? 1 : -1) * (k % 2 ? -1 : 1) || 1 : Math.sign(dl);
+          rep += dir * (3.4 - Math.abs(dl)) * 0.55;
+        }
+      }
+      desired = clamp(desired + clamp(rep, -2.2, 2.2), a.pit ? -(ROAD_HW + 5.5) : -AI_LANE_MAX, a.pit ? ROAD_HW + 5.5 : AI_LANE_MAX);
+      if (a.pit) { const st = a.pit; let rel = s - st.s; if (rel > L / 2) rel -= L; if (rel >= -4 && rel < st.len) desired = st.side * (ROAD_HW + 3.0); }
+      a.laneT -= dt;
+      const emg = rep !== 0 && Math.abs(rep) > 0.9;
+      if (a.laneGoal == null) a.laneGoal = desired;
+      if (a.pit || emg || a.laneT <= 0 || (blocker && Math.abs(desired - a.laneGoal) > 1.2 && a.laneT < 0.5)) {
+        if (Math.abs(desired - a.laneGoal) > 0.6 || a.pit) { a.laneGoal = desired; a.laneT = a.pit ? 0.3 : 0.9 + Math.random() * 0.4; }
+        else a.laneGoal = lerp(a.laneGoal, desired, 0.3);
+      } else if (!blocker && a.passSide === 0) {
+        a.laneGoal = lerp(a.laneGoal, desired, 0.04); // racing line drifts gently
+      }
+      a.targetLat = a.laneGoal;
+      // ---- smooth damped lateral steering
+      const want = clamp((a.targetLat - a.lat) * 2.4, -3.8, 3.8);
+      a.latVel = lerp(a.latVel, want, 1 - Math.exp(-dt * 4.0));
+      a.lat += a.latVel * dt;
+      // ---- forward speed: smooth, always moving forward (anti-stall)
+      if (a.speed > zoneCap + 0.3) a.speed = Math.max(zoneCap, a.speed - 16 * dt);
+      const rate = target < a.speed ? 2.6 : 1.4;
+      a.speed = lerp(a.speed, target, 1 - Math.exp(-dt * rate));
+      if (a.speed < 7 && a.fuel > 0) a.speed = Math.min(7, a.speed + 10 * dt);
+      // mild kid-friendly rubber-banding: help someone far behind, never hold a leader back hard
+      const gap = player.progress - a.u;
+      if (gap > 90) a.speed += Math.min(2.0, (gap - 90) * 0.015) * dt * 3;
+      a.u += Math.max(a.speed, 0) * dt;
+      // boost pads hit?
+      for (const p of T.pads) {
+        let ds = p.s - s; if (ds > L / 2) ds -= L; if (ds < -L / 2) ds += L;
+        if (Math.abs(ds) < 3 && Math.abs(p.lat - a.lat) < 2.6 && a.padCool <= 0) { a.boostT = 1.6; a.padCool = 2.5; }
+      }
+      a.padCool -= dt;
       if (!a.finished && a.u >= LAPS * L) { a.finished = true; a.finishTime = G.raceTime; a.finishOrder = ++G.finishCounter; }
     } else if (G.state === 'finish') {
       a.speed = lerp(a.speed, 14, dt); a.u += a.speed * dt;
+      a.latVel = lerp(a.latVel, 0, dt * 3);
     } else a.speed = 0;
+  }
+  // ---- hard lateral separation if bodies overlap (push apart sideways only)
+  if (racing) {
+    for (let i = 0; i < aiCars.length; i++) {
+      const a = aiCars[i];
+      for (let j = 0; j < all.length; j++) {
+        const o = all[j]; if (o.a === a) continue;
+        const ou = o.a ? o.a.u : o.u, ol = o.a ? o.a.lat : o.lat;
+        const ds = ou - a.u, dl = a.lat - ol;
+        if (Math.abs(ds) < 4.2 && Math.abs(dl) < 2.1) {
+          const dir = Math.abs(dl) < 0.05 ? (i % 2 ? 1 : -1) : Math.sign(dl);
+          const push = (2.1 - Math.abs(dl)) * (o.a ? 0.5 : 0.8);
+          a.lat += dir * push * Math.min(1, dt * 8);
+          a.latVel += dir * push * 1.5 * dt * 4;
+        }
+      }
+      const lim = a.pit ? ROAD_HW + 5.5 : ROAD_HW - 1.2;
+      a.lat = clamp(a.lat, -lim, lim);
+    }
+  }
+  for (const a of aiCars) {
     placeAI(a);
     for (const w of a.car.wheels) w.rotation.x += a.speed * 0.064;
+    const steerAng = clamp(a.latVel / Math.max(a.speed, 6) * 1.6 + turnAhead(a.u) * 0.35, -0.45, 0.45);
+    a.car.wheels[0].rotation.y = steerAng; a.car.wheels[1].rotation.y = steerAng;
+    const fl = a.nitroT > 0 || a.boostT > 0;
+    for (const f of a.car.flames) { f.visible = fl; if (fl) f.scale.setScalar(0.8 + Math.random() * 0.5); }
   }
 }
 
@@ -1516,7 +1706,7 @@ requestAnimationFrame(animate);
 window.__race = {
   G, player, input, keys,
   get T() { return T; },
-  get ai() { return aiCars.map((a) => ({ u: +a.u.toFixed(1), speed: +a.speed.toFixed(2), lat: +a.lat.toFixed(2), x: +a.car.group.position.x.toFixed(1), z: +a.car.group.position.z.toFixed(1) })); },
+  get ai() { return aiCars.map((a) => ({ u: +a.u.toFixed(1), speed: +a.speed.toFixed(2), lat: +a.lat.toFixed(2), x: +a.car.group.position.x.toFixed(1), z: +a.car.group.position.z.toFixed(1), tier: a.persona.tier, latVel: +a.latVel.toFixed(2), targetLat: +a.targetLat.toFixed(2), fuel: +a.fuel.toFixed(1), pit: !!a.pit, nitroOn: a.nitroT > 0 || a.boostT > 0, flames: a.car.flames.some((f) => f.visible), headOff: +angDiff(a.car.group.rotation.y, Math.atan2(frameAt(a.u).t.x, frameAt(a.u).t.z)).toFixed(3), wheelSteer: +a.car.wheels[0].rotation.y.toFixed(3) })); },
   state: () => ({ state: G.state, paused: G.paused, track: T.def.id, trackIdx: G.trackIdx, cup: G.cup, speed: +player.speed.toFixed(2), kmh: Math.round(player.speed * KMH), s: +player.s.toFixed(1), lat: +player.lat.toFixed(2),
     x: +player.x.toFixed(2), z: +player.z.toFixed(2), h: +player.h.toFixed(3), lap: player.lap, progress: +player.progress.toFixed(1), fuel: +G.fuel.toFixed(1), nitro: +G.nitro.toFixed(1), coins: G.coins,
     nitroT: +player.nitroT.toFixed(2), boostT: +player.boostT.toFixed(2), zone: zoneAt(player.s).limit, car: CARS[G.carIdx].id, driver: DRIVERS[G.driverIdx].id, rank: player.rank, len: +T.len.toFixed(1),
@@ -1526,6 +1716,7 @@ window.__race = {
   skipCountdown: () => { if (G.state === 'count') { G.countT = 3.0; } },
   teleport(s, lat, speed) { const f = frameAt(s); lat = lat || 0; player.x = f.p.x + f.n.x * lat; player.z = f.p.z + f.n.z * lat; player.h = Math.atan2(f.t.x, f.t.z); player.hint = -1; player.s = ((s % T.len) + T.len) % T.len; if (speed != null) player.speed = speed; syncPlayerMesh(); snapCamera(); },
   setFuel: (v) => { G.fuel = v; },
+  setAIFuel: (v) => { for (const a of aiCars) a.fuel = v; },
   setNitro: (v) => { G.nitro = v; },
   setLaps: (n) => { player.lap = n; player.passedHalf = true; },
   stations: () => T.stations.map((s) => ({ s: +s.s.toFixed(1), len: s.len, side: s.side })),
